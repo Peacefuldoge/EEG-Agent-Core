@@ -106,11 +106,15 @@ EEG-Agent-Core/
 
 `eeg_universal.py` 支持 EDF、BDF、SET、VHDR、FIF、CNT，以及符合约定的 NPY、NPZ 和 MAT。EEGLAB、BrainVision 等格式应保留其伴随文件。
 
+在 Windows 上省略 `--output-dir` 时，结果存到 `D:\ZZZ\Dataset\preprocess_<训练通道数>_<YYYYMMDD>\<数据集>\run_*`。日期使用吉隆坡时间。可以用 `--training-channels 26` 选择 26 通道训练配置，或通过 `--target-channels` / `--target-count` 指定训练数据的输出通道。自动命名时，未指定训练通道数则默认使用 64。TDBRAIN 的输出通道默认仍是标准 26 通道，例如可以放在 64 通道训练目录的 `TDBRAIN` 下。显式传入 `--output-dir` 可以指定输出目录。
+
+每次运行的目录包含 `preprocessing_config.json`（实际参数、训练和输出通道数、输入和库版本）、`manifest.json`（每条记录的状态）和与每个 NPZ 同名的 `*.metadata.json`（事件区间、坏道、ICA 和窗口质控）。
+
 主要流程为：通道选择与映射、非有限值处理、陷波与带通、重采样、坏导修复、平均参考、可选 ICA、事件块内切窗、窗口质控、Pearson 连接计算和元数据输出。默认使用实际观测到的通道；补齐缺失通道需要显式开启 `interpolate_missing`。
 
 ```bash
 # 单文件，明确指定 2 秒窗口、250 Hz，并生成默认图表
-python eeg_universal.py --input-file data/sub01.edf --output-dir preprocessed --window-seconds 2 --sfreq 250 --visualize
+python eeg_universal.py --input-file data/sub01.edf --training-channels 26 --window-seconds 2 --sfreq 250 --visualize
 
 # 递归处理 EDF
 python eeg_universal.py --input-dir data --glob "**/*.edf" --output-dir preprocessed --window-seconds 2

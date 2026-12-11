@@ -547,6 +547,8 @@ def load_event_blocks(
     events_path: Path,
     recording_end_sec: float,
     raw: mne.io.BaseRaw | None = None,
+    *,
+    min_block_sec: float = MIN_EVENT_BLOCK_SEC,
 ) -> pd.DataFrame:
     """
     Load PRED+CT EO/EC blocks.
@@ -612,7 +614,7 @@ def load_event_blocks(
     # Keeping such blocks only creates artificial boundary-overlap errors.
     blocks = blocks.copy()
     blocks["duration_sec"] = blocks["end_sec"] - blocks["start_sec"]
-    short_mask = blocks["duration_sec"] + 1e-9 < MIN_EVENT_BLOCK_SEC
+    short_mask = blocks["duration_sec"] + 1e-9 < min_block_sec
     if short_mask.any():
         dropped = blocks.loc[short_mask, [
             "event_block_id", "start_sec", "end_sec", "duration_sec"
@@ -665,7 +667,7 @@ def load_event_blocks(
     # cannot contribute a complete window anyway, then verify the final blocks.
     blocks["duration_sec"] = blocks["end_sec"] - blocks["start_sec"]
     blocks = blocks[
-        blocks["duration_sec"] + 1e-9 >= MIN_EVENT_BLOCK_SEC
+        blocks["duration_sec"] + 1e-9 >= min_block_sec
     ].copy().reset_index(drop=True)
 
     for i in range(len(blocks) - 1):

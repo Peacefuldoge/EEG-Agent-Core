@@ -1,6 +1,7 @@
 """Synthetic tests; no private EEG dataset files needed."""
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import mne
@@ -47,6 +48,42 @@ def test_event_boundaries_and_stride():
     assert 'block_000' not in a['event_block_ids'][a['labels']=='EC']
 
 
+def test_shared_cleaning_preserves_each_window_result():
+    from dataclasses import replace
+    from eeg_universal import clean_raw, window_cleaned_raw
+
+    raw = make_raw(channels=4)
+    initial = Settings(use_ica=False)
+    cleaned, provenance = clean_raw(raw, initial)
+    blocks = [(0., 5., 'EO'), (6., 12., 'EC')]
+    for seconds, samples in ((0.5, 125), (1., 250), (2., 500)):
+        cfg = replace(initial, window_seconds=seconds, stride_seconds=seconds)
+        shared, meta = window_cleaned_raw(cleaned, cfg, provenance, event_blocks=blocks)
+        separate, expected_meta = preprocess_raw(raw, cfg, event_blocks=blocks)
+        assert meta == expected_meta
+        assert shared['data'].shape[-1] == samples
+        for name in separate:
+            np.testing.assert_array_equal(shared[name], separate[name])
+
+
+def test_batch_layout_preserves_recorded_native_channels():
+    from preprocess_datasets import settings_for, source_mappings
+
+    for dataset, count in {'PRED_CT': 64, 'HBN': 128, 'MODMA': 128, 'LEMON': 61, 'TDBRAIN': 26}.items():
+        native = settings_for(dataset, 0.5, 'native')
+        assert len(native.channels) == count and len(set(native.channels)) == count
+        assert not native.interpolate_missing
+        if dataset in ('HBN', 'MODMA'):
+            assert native.channels == tuple(f'E{i}' for i in range(1, 129))
+        fixed = settings_for(dataset, 0.5, '26')
+        assert fixed.channels == tuple(STANDARD_26)
+        assert fixed.interpolate_missing == (dataset == 'LEMON')
+    lemon = settings_for('LEMON', 1., 'native').channels
+    assert {'AF7', 'AF8', 'AFz', 'PO9', 'PO10'}.issubset(lemon)
+    assert 'VEOG' not in lemon and 'FCz' not in lemon
+    assert source_mappings('native') == {}
+
+
 def test_missing_default_error():
     cfg = Settings(channels=('Fp1','Fp2','Cz'), use_ica=False)
     with pytest.raises(ValueError, match='Missing EEG channels'):
@@ -66,6 +103,76 @@ def test_numeric_npz_roundtrip(tmp_path):
     np.savez(p,data=raw.get_data()*1e6, sfreq=250.,channel_names=raw.ch_names)
     loaded=load_raw(p)
     np.testing.assert_allclose(raw.get_data(),loaded.get_data())
+
+
+def test_cli_creates_unique_default_runs_with_json(tmp_path, monkeypatch):
+    import eeg_universal
+
+    dataset_root = tmp_path / 'Dataset'
+    dataset_root.mkdir()
+    monkeypatch.setattr(eeg_universal, 'DEFAULT_OUTPUT_ROOT', dataset_root, raising=False)
+    source = tmp_path / 'sub-01.npz'
+    raw = make_raw(channels=4)
+    np.savez(source, data=raw.get_data() * 1e6, sfreq=250., channel_names=raw.ch_names)
+    args = ['--input-file', str(source), '--dataset-name', 'TEST', '--disable-ica',
+            '--window-seconds', '1', '--target-channels', ','.join(raw.ch_names)]
+
+    eeg_universal.main(args)
+    eeg_universal.main(args)
+
+    dated = list(dataset_root.iterdir())
+    assert len(dated) == 1
+    local_date = datetime.now(timezone(timedelta(hours=8))).strftime('%Y%m%d')
+    assert dated[0].name == f'preprocess_4_{local_date}'
+    runs = sorted((dated[0] / 'TEST').iterdir())
+    assert len(runs) == 2
+    for run in runs:
+        config = json.loads((run / 'preprocessing_config.json').read_text(encoding='utf8'))
+        assert config['dataset_name'] == 'TEST'
+        assert config['training_channels'] == config['output_channels'] == 4
+        assert config['settings']['window_seconds'] == 1
+        assert config['settings']['channels'] == raw.ch_names
+        manifest = json.loads((run / 'manifest.json').read_text(encoding='utf8'))
+        assert len(manifest) == 1 and manifest[0]['status'] == 'OK'
+        output = Path(manifest[0]['file'])
+        sidecar = Path(manifest[0]['metadata_json'])
+        assert output.parent == sidecar.parent == run
+        with np.load(output, allow_pickle=False) as npz:
+            assert json.loads(sidecar.read_text(encoding='utf8')) == json.loads(npz['metadata_json'].item())
+
+    # An interrupted or older run may have an NPZ with only embedded metadata.
+    output = runs[0] / 'sub-01_preprocessed.npz'
+    sidecar = output.with_suffix('.metadata.json')
+    sidecar.unlink()
+    timestamp = output.stat().st_mtime_ns
+    eeg_universal.main([*args, '--output-dir', str(runs[0])])
+    assert output.stat().st_mtime_ns == timestamp
+    assert sidecar.is_file()
+    manifest = json.loads((runs[0] / 'manifest.json').read_text(encoding='utf8'))
+    assert manifest[0]['status'] == 'SKIP'
+
+
+def test_cli_tdbrain_uses_26_outputs_in_64_channel_training_folder(tmp_path, monkeypatch):
+    import eeg_universal
+
+    dataset_root = tmp_path / 'Dataset'
+    dataset_root.mkdir()
+    monkeypatch.setattr(eeg_universal, 'DEFAULT_OUTPUT_ROOT', dataset_root)
+    source = tmp_path / 'sub-01.npz'
+    raw = make_raw(channels=26, seconds=4)
+    np.savez(source, data=raw.get_data() * 1e6, sfreq=250., channel_names=raw.ch_names)
+    eeg_universal.main(['--input-file', str(source), '--dataset-name', 'TDBRAIN',
+                        '--training-channels', '64', '--disable-ica'])
+
+    (config_path,) = dataset_root.glob('preprocess_64_*/TDBRAIN/*/preprocessing_config.json')
+    config = json.loads(config_path.read_text(encoding='utf8'))
+    assert config['training_channels'] == 64
+    assert config['output_channels'] == 26
+    assert config['settings']['channels'] == STANDARD_26
+    (output,) = config_path.parent.glob('*.npz')
+    with np.load(output, allow_pickle=False) as npz:
+        assert npz['data'].shape[1] == 26
+        assert list(npz['channel_names']) == STANDARD_26
 
 
 def test_invalid_settings_and_unsupported_expansion():

@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import warnings
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Sequence
 
 import mne
@@ -18,6 +21,10 @@ import numpy as np
 import pandas as pd
 from mne.preprocessing import ICA
 from scipy.io import loadmat
+
+from channel_layout import STANDARD_26, STANDARD_64
+
+DEFAULT_OUTPUT_ROOT = Path('D:/ZZZ/Dataset')
 
 
 @dataclass
@@ -86,7 +93,7 @@ def _maybe_attach_montage(raw: mne.io.BaseRaw, montage: str | None):
         raw.set_montage(montage, on_missing='ignore', verbose='ERROR')
     elif raw.get_montage() is None:
         names = raw.ch_names
-        candidate = 'GSN-HydroCel-129' if any(x.startswith('E') and x[1:].isdigit() for x in names) else 'standard_1020'
+        candidate = 'GSN-HydroCel-129' if any(x.startswith('E') and x[1:].isdigit() for x in names) else 'colin27_1020'
         raw.set_montage(candidate, on_missing='ignore', verbose='ERROR')
 
 
@@ -185,7 +192,7 @@ def harmonize_raw(raw: mne.io.BaseRaw, cfg: Settings, *, montage: str | None = N
         all_pos = dict(source_pos)
         all_pos.update({k: np.asarray(v, float) for k, v in montage_obj.get_positions()['ch_pos'].items()
                         if np.all(np.isfinite(v))})
-        standard = mne.channels.make_standard_montage('standard_1020').get_positions()['ch_pos']
+        standard = mne.channels.make_standard_montage('colin27_1020').get_positions()['ch_pos']
         for name in missing:
             if name in standard and name not in all_pos:
                 all_pos[name] = np.asarray(standard[name])
@@ -362,9 +369,9 @@ def pearson_fc(windows: np.ndarray) -> np.ndarray:
     return fc.astype(np.float32)
 
 
-def preprocess_raw(raw: mne.io.BaseRaw, cfg: Settings, *, event_blocks=None,
-                   montage: str | None = None, source_map: dict[str, str] | None = None):
-    """Return (arrays, metadata) without side effects on caller's Raw."""
+def clean_raw(raw: mne.io.BaseRaw, cfg: Settings, *, montage: str | None = None,
+              source_map: dict[str, str] | None = None):
+    """Clean a copy of the recording before applying window-specific settings."""
     raw, channels_info = harmonize_raw(raw, cfg, montage=montage, source_map=source_map)
     raw._data[~np.isfinite(raw._data)] = 0
     input_sfreq = float(raw.info['sfreq'])
@@ -384,6 +391,14 @@ def preprocess_raw(raw: mne.io.BaseRaw, cfg: Settings, *, event_blocks=None,
     else:
         warnings.warn('Single-channel CAR is undefined; referencing skipped', RuntimeWarning)
     raw, ica_meta = remove_ocular(raw, cfg)
+    return raw, {'input_sfreq': input_sfreq, 'channel_info': channels_info,
+                 'bad_channel_info': bad, 'ica': ica_meta, 'notch_applied_hz': notch,
+                 'reference': 'CAR' if n_eeg >= 2 else 'unchanged (single channel)'}
+
+
+def window_cleaned_raw(raw: mne.io.BaseRaw, cfg: Settings, cleaning: dict, *, event_blocks=None):
+    """Cut, quality-check and compute FC for one window configuration."""
+    channels_info = cleaning['channel_info']
     if event_blocks is None:
         event_blocks = load_blocks(None, raw, cfg.default_label)
     # Annotation onset / duration is in seconds and remains valid after resampling.
@@ -405,17 +420,24 @@ def preprocess_raw(raw: mne.io.BaseRaw, cfg: Settings, *, event_blocks=None,
            'data_unit': np.asarray('uV'),
            'channel_positions_xyz': np.asarray([raw.info['chs'][raw.ch_names.index(n)]['loc'][:3]
                for n in channels_info['channel_names']], dtype=np.float64)}
-    meta = {'input_sfreq': input_sfreq, 'output_sfreq': cfg.target_sfreq,
+    meta = {'input_sfreq': cleaning['input_sfreq'], 'output_sfreq': cfg.target_sfreq,
             'requested_window_sec': cfg.window_seconds,
             'effective_window_sec': data.shape[2] / cfg.target_sfreq,
             'effective_stride_sec': round((cfg.stride_seconds or cfg.window_seconds) * cfg.target_sfreq) / cfg.target_sfreq,
             'shape': list(data.shape), 'fc_shape': list(out['fc'].shape),
-            'channel_info': channels_info, 'bad_channel_info': bad,
-            'ica': ica_meta, 'window_qc': qc,
+            'channel_info': channels_info, 'bad_channel_info': cleaning['bad_channel_info'],
+            'ica': cleaning['ica'], 'window_qc': qc,
             'event_blocks': event_blocks, 'settings': asdict(cfg),
-            'notch_applied_hz': notch, 'reference': 'CAR' if n_eeg >= 2 else 'unchanged (single channel)'}
+            'notch_applied_hz': cleaning['notch_applied_hz'], 'reference': cleaning['reference']}
     out['metadata_json'] = np.asarray(json.dumps(meta, ensure_ascii=False, default=str))
     return out, meta
+
+
+def preprocess_raw(raw: mne.io.BaseRaw, cfg: Settings, *, event_blocks=None,
+                   montage: str | None = None, source_map: dict[str, str] | None = None):
+    """Return (arrays, metadata) without side effects on caller's Raw."""
+    cleaned, details = clean_raw(raw, cfg, montage=montage, source_map=source_map)
+    return window_cleaned_raw(cleaned, cfg, details, event_blocks=event_blocks)
 
 
 def load_raw(path: Path, *, input_sfreq: float | None = None,
@@ -477,12 +499,17 @@ def load_raw(path: Path, *, input_sfreq: float | None = None,
 
 
 def main(argv=None):
+    from eeg_agent.reproducibility import environment_info, json_write_atomic
+
     parser = argparse.ArgumentParser(description='Universal EEG preprocessing, original pipeline-inspired')
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--input-file', type=Path)
     group.add_argument('--input-dir', type=Path)
     parser.add_argument('--glob', default='*.edf', help='Input-dir pattern; e.g. **/*.set')
-    parser.add_argument('--output-dir', type=Path, required=True)
+    parser.add_argument('--output-dir', type=Path,
+                        help=f'Explicit output folder (default: preprocess_<training channels>_<YYYYMMDD> under {DEFAULT_OUTPUT_ROOT})')
+    parser.add_argument('--training-channels', type=int,
+                        help='Training layout size; TDBRAIN still defaults to 26 output channels')
     parser.add_argument('--target-channels', help='Comma list or @channels.json / @channels.txt')
     parser.add_argument('--target-count', type=int)
     parser.add_argument('--window-seconds', type=float, default=2.0)
@@ -511,10 +538,30 @@ def main(argv=None):
     parser.add_argument('--viz-max-windows', type=int, default=64)
     parser.add_argument('--viz-dpi', type=int, default=180)
     args = parser.parse_args(argv)
+    tdbrain = args.dataset_name.casefold() == 'tdbrain'
+    if args.training_channels is not None and args.training_channels <= 0:
+        parser.error('--training-channels must be positive')
+    target_names = parse_names(args.target_channels)
+    target_count = args.target_count
+    requested_output_count = len(target_names) if target_names else target_count
+    training_channels = args.training_channels
+    if training_channels is None and not tdbrain:
+        training_channels = requested_output_count
+    if training_channels is None and args.output_dir is None:
+        training_channels = len(STANDARD_64)
+    if not tdbrain and requested_output_count is not None and training_channels != requested_output_count:
+        parser.error('Output channel count must match --training-channels for training datasets')
+    if requested_output_count is None:
+        if tdbrain or training_channels == len(STANDARD_26):
+            target_names = tuple(STANDARD_26)
+        elif training_channels == len(STANDARD_64):
+            target_names = tuple(STANDARD_64)
+        else:
+            target_count = training_channels
     cfg = Settings(target_sfreq=args.sfreq, window_seconds=args.window_seconds,
                    stride_seconds=args.stride_seconds, bandpass_low=args.bandpass_low,
                    bandpass_high=args.bandpass_high, notch_freqs=tuple(args.notch),
-                   channels=parse_names(args.target_channels), channel_count=args.target_count,
+                   channels=target_names, channel_count=target_count,
                    interpolate_missing=args.interpolate_missing, default_label=args.default_label,
                    use_ica=not args.disable_ica)
     sources = [args.input_file] if args.input_file else sorted(args.input_dir.glob(args.glob))
@@ -527,48 +574,95 @@ def main(argv=None):
     if args.events_tsv and len(sources) != 1:
         parser.error('Use --events-tsv only with one --input-file')
     source_map = json.loads(args.source_map.read_text(encoding='utf8')) if args.source_map else None
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    input_channels = parse_names(args.input_channels)
+    eog_channels = parse_names(args.eog_channels)
+    created = datetime.now(timezone.utc)
+    if args.output_dir is None:
+        if not DEFAULT_OUTPUT_ROOT.is_absolute() or not DEFAULT_OUTPUT_ROOT.is_dir():
+            parser.error(f'Default output root {DEFAULT_OUTPUT_ROOT} is unavailable. Specify --output-dir.')
+        date = created.astimezone(timezone(timedelta(hours=8))).strftime('%Y%m%d')
+        dataset_folder = re.sub(r'[^\w+\-]+', '_', args.dataset_name).strip('_') or 'GENERIC'
+        run_root = DEFAULT_OUTPUT_ROOT / f'preprocess_{training_channels}_{date}' / dataset_folder
+        run_root.mkdir(parents=True, exist_ok=True)
+        output_dir = Path(mkdtemp(prefix='run_', dir=run_root))
+    else:
+        output_dir = args.output_dir.resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+    print(f'Output directory: {output_dir}')
+    json_write_atomic(output_dir / 'preprocessing_config.json', {
+        'schema_version': 1,
+        'created_utc': created.isoformat(),
+        'dataset_name': args.dataset_name,
+        'training_channels': training_channels,
+        'output_channels': len(cfg.channels) if cfg.channels else cfg.channel_count,
+        'subject_id_override': args.subject_id,
+        'input_file': str(args.input_file.resolve()) if args.input_file else None,
+        'input_dir': str(args.input_dir.resolve()) if args.input_dir else None,
+        'glob': args.glob if args.input_dir else None,
+        'input_sfreq': args.input_sfreq,
+        'input_channels': input_channels,
+        'numeric_input_unit': args.mat_unit,
+        'events_tsv': str(args.events_tsv.resolve()) if args.events_tsv else None,
+        'ignore_annotations': args.ignore_annotations,
+        'montage': args.montage,
+        'source_map': source_map,
+        'eog_channels': eog_channels,
+        'settings': asdict(cfg),
+        'environment': environment_info(),
+    })
+    manifest_path = output_dir / 'manifest.json'
     results = []
+    json_write_atomic(manifest_path, results)
     for source in sources:
         # Preserve source hierarchy in batch mode to avoid clobbering same-stem
         # recordings from different subjects, e.g. sub-01/rest.edf, sub-02/rest.edf.
         relative_parent = source.relative_to(args.input_dir).parent if args.input_dir else Path('.')
-        dest = (args.output_dir / relative_parent / (source.stem + '_preprocessed.npz')).resolve()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and not args.overwrite:
-            print(f'SKIP {dest} (use --overwrite)')
-            continue
+        dest = (output_dir / relative_parent / (source.stem + '_preprocessed.npz')).resolve()
+        metadata_path = dest.with_suffix('.metadata.json')
         try:
-            raw = load_raw(source, input_sfreq=args.input_sfreq,
-                           input_channels=parse_names(args.input_channels), mat_unit=args.mat_unit)
-            if args.eog_channels:
-                eog = parse_names(args.eog_channels)
-                raw.set_channel_types({ch:'eog' for ch in eog if ch in raw.ch_names}, verbose='ERROR')
-            blocks = ([(0., raw.n_times / raw.info['sfreq'], cfg.default_label)]
-                      if args.ignore_annotations else load_blocks(args.events_tsv, raw, cfg.default_label))
-            arrays, meta = preprocess_raw(raw, cfg, event_blocks=blocks,
-                                          montage=args.montage, source_map=source_map)
-            import re
-            m = re.search(r'sub-[A-Za-z0-9]+', str(source))
-            subject_id = args.subject_id or (m.group() if m else source.stem)
-            arrays['subject_ids'] = np.asarray([subject_id]*len(arrays['data']))
-            arrays['run_ids'] = np.asarray([source.stem]*len(arrays['data']))
-            arrays['dataset_names'] = np.asarray([args.dataset_name]*len(arrays['data']))
-            arrays['source_file'] = np.asarray(str(source))
-            meta.update({'subject_id': subject_id, 'dataset_name': args.dataset_name,
-                         'source_file': str(source)})
-            arrays['metadata_json'] = np.asarray(json.dumps(meta, ensure_ascii=False, default=str))
-            np.savez_compressed(dest, **arrays)
-            results.append({'source': str(source), 'file': str(dest), 'status':'OK', 'shape':meta['shape']})
-            print(f'OK {source.name}: {meta["shape"]} => {dest}')
+            if dest.exists() and not args.overwrite:
+                with np.load(dest, allow_pickle=False) as existing:
+                    meta = json.loads(existing['metadata_json'].item())
+                json_write_atomic(metadata_path, meta)
+                status = 'SKIP'
+                print(f'SKIP {dest} (use --overwrite)')
+            else:
+                raw = load_raw(source, input_sfreq=args.input_sfreq,
+                               input_channels=input_channels, mat_unit=args.mat_unit)
+                if eog_channels:
+                    raw.set_channel_types({ch:'eog' for ch in eog_channels if ch in raw.ch_names}, verbose='ERROR')
+                blocks = ([(0., raw.n_times / raw.info['sfreq'], cfg.default_label)]
+                          if args.ignore_annotations else load_blocks(args.events_tsv, raw, cfg.default_label))
+                arrays, meta = preprocess_raw(raw, cfg, event_blocks=blocks,
+                                              montage=args.montage, source_map=source_map)
+                m = re.search(r'sub-[A-Za-z0-9]+', str(source))
+                subject_id = args.subject_id or (m.group() if m else source.stem)
+                arrays['subject_ids'] = np.asarray([subject_id]*len(arrays['data']))
+                arrays['run_ids'] = np.asarray([source.stem]*len(arrays['data']))
+                arrays['dataset_names'] = np.asarray([args.dataset_name]*len(arrays['data']))
+                arrays['source_file'] = np.asarray(str(source))
+                meta.update({'subject_id': subject_id, 'dataset_name': args.dataset_name,
+                             'source_file': str(source)})
+                arrays['metadata_json'] = np.asarray(json.dumps(meta, ensure_ascii=False, default=str))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(prefix='.preprocess_', dir=dest.parent) as staging:
+                    staged_npz = Path(staging) / dest.name
+                    staged_metadata = Path(staging) / metadata_path.name
+                    np.savez_compressed(staged_npz, **arrays)
+                    json_write_atomic(staged_metadata, meta)
+                    staged_npz.replace(dest)
+                    staged_metadata.replace(metadata_path)
+                status = 'OK'
+                print(f'OK {source.name}: {meta["shape"]} => {dest}')
+            results.append({'source': str(source), 'file': str(dest), 'status': status,
+                            'shape': meta.get('shape'), 'metadata_json': str(metadata_path)})
         except Exception as exc:
             results.append({'source': str(source), 'status':'ERROR', 'error':str(exc)})
             print(f'ERROR {source}: {exc}')
-    manifest_path = args.output_dir / 'manifest.json'
-    manifest_path.write_text(json.dumps(results, indent=2, ensure_ascii=False),encoding='utf8')
+        json_write_atomic(manifest_path, results)
     if args.visualize and any(x['status']=='OK' for x in results):
         from eeg_visualization import main as visualization_main
-        vis_args=['--manifest',str(manifest_path),'--output-dir',str(args.output_dir/'visualizations'),
+        vis_args=['--manifest',str(manifest_path),'--output-dir',str(output_dir/'visualizations'),
                   '--plots',args.viz_plots,'--max-windows',str(args.viz_max_windows),
                   '--dpi',str(args.viz_dpi),'--compare']
         visualization_main(vis_args)

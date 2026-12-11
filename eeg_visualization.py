@@ -230,7 +230,7 @@ def _montage_xy(names, positions_xyz=None):
         return {i:xyz[i,:2] for i in range(len(names)) if np.linalg.norm(xyz[i])>1e-10}
     import mne
     coords = {}
-    for mn in ('standard_1020','GSN-HydroCel-129'):
+    for mn in ('colin27_1020','GSN-HydroCel-129'):
         try:
             montage = mne.channels.make_standard_montage(mn)
             coords.update({k.lower(): np.asarray(v)[:2] for k,v in montage.get_positions()['ch_pos'].items()

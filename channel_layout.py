@@ -48,11 +48,11 @@ def spatial_subset(names: list[str], n: int) -> list[str]:
     if n == len(names):
         return list(names)
     import mne
-    montage = mne.channels.make_standard_montage('standard_1020')
+    montage = mne.channels.make_standard_montage('colin27_1020')
     pos = montage.get_positions()['ch_pos']
     valid = [ch for ch in names if ch in pos and np.all(np.isfinite(pos[ch]))]
     if len(valid) < n:
-        # A minority of aliases lack standard_1020 coordinates: retain stable order.
+        # A minority of aliases lack colin27_1020 coordinates: retain stable order.
         return list(names[:n])
     coords = np.stack([np.asarray(pos[ch]) for ch in valid])
     # Deterministic farthest-point coverage, initially use most superior channel.
