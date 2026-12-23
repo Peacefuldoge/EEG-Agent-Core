@@ -1,4 +1,4 @@
-"""Batch the five local resting EEG releases through the Core pipeline."""
+"""Batch the local resting EEG releases through the Core pipeline."""
 from __future__ import annotations
 
 import argparse
@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 
 import mne
 import numpy as np
+import pandas as pd
 
 import HBN_FINAL as hbn
 import MODMA_FINAL as modma
@@ -23,15 +24,16 @@ import PREDCT_FINAL as predct
 import TDBRAIN_FINAL as tdbrain
 from channel_layout import STANDARD_26, STANDARD_64
 from eeg_agent.reproducibility import environment_info, json_write_atomic, sha256_file
-from eeg_universal import Settings, clean_raw, load_raw, window_cleaned_raw
+from eeg_universal import PREPROCESS_VERSION, Settings, clean_raw, load_raw, window_cleaned_raw
 
 
 ROOT = Path('D:/ZZZ/Dataset')
 INDEX = Path(__file__).resolve().parent.parent / 'EEG_Preprocess_old/TDBRAIN_MDD_HC_EC_MDD_EO_index.csv'
 MONTAGE = 'colin27_1020'
 EC, EO = 'Eyes Closed', 'Eyes Open'
-LINE = {'PRED_CT': 60, 'HBN': 60, 'MODMA': 50, 'TDBRAIN': 50, 'LEMON': 50}
-HYDROCEL_MAPPING = {'HBN': hbn.COMMON64_TO_HYDROCEL, 'MODMA': modma.COMMON64_TO_HYDROCEL}
+LINE = {'PRED_CT': 60, 'HBN': 60, 'MODMA': 50, 'TDBRAIN': 50, 'TDBRAIN_V3_2': 50, 'LEMON': 50}
+TDBRAIN_DATASETS = {'TDBRAIN': 'TDBRAIN_Dataset_V3_1', 'TDBRAIN_V3_2': 'TDBRAIN_Dataset_V3_2'}
+HYDROCEL_MAPPING = {'HBN': hbn.ORIGINAL_COMMON64_TO_HYDROCEL, 'MODMA': modma.ORIGINAL_COMMON64_TO_HYDROCEL}
 # Recorded scalp channels in LEMON BrainVision order. VEOG is retained by
 # the cleaner as an auxiliary channel, outside the EEG output and FC graph.
 LEMON_CHANNELS = (
@@ -43,7 +45,7 @@ LEMON_CHANNELS = (
 )
 HYDROCEL_CHANNELS = tuple(f'E{i}' for i in range(1, 129))
 NATIVE_CHANNELS = {'PRED_CT': STANDARD_64, 'HBN': HYDROCEL_CHANNELS, 'MODMA': HYDROCEL_CHANNELS,
-                   'LEMON': LEMON_CHANNELS, 'TDBRAIN': STANDARD_26}
+                   'LEMON': LEMON_CHANNELS, 'TDBRAIN': STANDARD_26, 'TDBRAIN_V3_2': STANDARD_26}
 
 
 @dataclass(frozen=True)
@@ -56,7 +58,23 @@ class Recording:
     skip: str | None = None
 
 
-def discover(root: Path, index: Path) -> list[Recording]:
+def modma_labels(root):
+    files = list((root / 'modma').rglob('subjects_information_EEG_128channels_resting*.xlsx'))
+    if not files:
+        return None
+    if len(files) != 1:
+        raise ValueError('Ambiguous MODMA subject tables')
+    table = pd.read_excel(files[0], dtype=str, usecols=['subject id', 'type'])
+    labels = {}
+    for subject, group in table.itertuples(index=False, name=None):
+        subject = str(subject).strip().zfill(8)
+        if subject in labels or group not in ('MDD', 'HC'):
+            raise ValueError(f'Invalid MODMA row for {subject}')
+        labels[subject] = 'HEALTHY' if group == 'HC' else 'MDD'
+    return labels
+
+
+def discover(root: Path, index: Path, datasets=None) -> list[Recording]:
     dirs = {
         'PRED_CT': (root / 'ds003478', 'sub-*/eeg/*_task-Rest_run-*_eeg.set'),
         'HBN': (root / 'ds005505', 'sub-*/eeg/*_task-RestingState_eeg.set'),
@@ -65,13 +83,19 @@ def discover(root: Path, index: Path) -> list[Recording]:
     }
     records = []
     for dataset, (directory, pattern) in dirs.items():
+        if datasets and dataset not in datasets:
+            continue
+        if dataset == 'MODMA':
+            labels = modma_labels(root)
+            if labels is None and datasets:
+                raise FileNotFoundError('MODMA resting subject table required for batch processing')
         sources = sorted(directory.glob(pattern))
         if not sources:
             raise ValueError(f'No {dataset} input found in {directory}')
         for source in sources:
             subject = source.name.split('_')[0].removesuffix('.tar.gz').removesuffix('.mat')
             if dataset == 'MODMA':
-                diagnosis = 'HEALTHY' if subject.startswith('0202') else modma.diagnosis_from_filename(source)[0]
+                diagnosis = labels[subject] if labels is not None else modma.diagnosis_from_filename(source)[0]
                 records.append(Recording(dataset, source, subject, EC, diagnosis))
                 continue
             skip = None
@@ -82,17 +106,23 @@ def discover(root: Path, index: Path) -> list[Recording]:
                         == predct.sidecar_paths(source)['events'].read_bytes()):
                     skip = 'Duplicate waveform and events of run-01'
             records.append(Recording(dataset, source, subject, skip=skip))
-    directory = root / 'TDBRAIN_Dataset_V3_1'
-    if not directory.is_dir():
-        raise FileNotFoundError(directory)
+    if datasets and not set(datasets).intersection(TDBRAIN_DATASETS):
+        return records
     with index.open(encoding='utf-8-sig', newline='') as stream:
-        for row in csv.DictReader(stream):
+        tdbrain_rows = list(csv.DictReader(stream))
+    for dataset, folder in TDBRAIN_DATASETS.items():
+        if datasets and dataset not in datasets:
+            continue
+        directory = root / folder
+        if not directory.is_dir():
+            raise FileNotFoundError(directory)
+        for row in tdbrain_rows:
             source = directory / row['bdf_relative_path']
             state = {'restEC': EC, 'restEO': EO}[row['task']]
             skip = 'Indexed BDF is unavailable' if not source.is_file() else None
-            records.append(Recording('TDBRAIN', source, row['TDBRAIN_ID'], state, row['formal_status'], skip))
-    if not any(r.dataset == 'TDBRAIN' and not r.skip for r in records):
-        raise ValueError('TDBRAIN index contains no locally available recordings')
+            records.append(Recording(dataset, source, row['TDBRAIN_ID'], state, row['formal_status'], skip))
+        if not any(r.dataset == dataset and not r.skip for r in records):
+            raise ValueError(f'{dataset} index contains no locally available recordings')
     return sorted(records, key=lambda r: (tuple(LINE).index(r.dataset), r.source))
 
 
@@ -135,7 +165,7 @@ def read_lemon(source: Path, work: Path):
 
 
 def blocks_from_table(table, end: float):
-    return [(max(0., row.start_sec), min(end, row.end_sec), row.event_label) for row in table.itertuples()]
+    return [(max(0., row.start_sec), min(end, row.end_sec), row.event_label, int(row.event_code)) for row in table.itertuples()]
 
 
 def predct_blocks(source: Path, raw, min_window: float):
@@ -159,19 +189,23 @@ def prepare(recording: Recording, work: Path, shortest_window: float):
     end = raw.n_times / raw.info['sfreq']
     if dataset == 'PRED_CT':
         raw.rename_channels({name: predct.normalize_channel_name(name) for name in raw.ch_names})
-        blocks = predct_blocks(source, raw, shortest_window)
+        blocks = None  # STATUS validation needs cleaned posterior EEG.
     elif dataset == 'HBN':
         blocks = blocks_from_table(hbn.load_hbn_rest_blocks(hbn.sidecar_paths(source)['events'], end), end)
     else:
         blocks = [(0., end, recording.state)]
-    if dataset == 'TDBRAIN':
+    if dataset in TDBRAIN_DATASETS:
         tdbrain.validate_and_prepare_channel_types(raw)
     return raw, blocks, 'GSN-HydroCel-129' if dataset in HYDROCEL_MAPPING else MONTAGE
 
 
-def settings_for(dataset: str, window: float, layout: str = '26') -> Settings:
+def settings_for(dataset: str, window: float, layout: str = '26', ica_mode='real_eog') -> Settings:
     channels = {'26': STANDARD_26, 'native': NATIVE_CHANNELS[dataset]}[layout]
     return Settings(window_seconds=window, stride_seconds=window, channels=tuple(channels),
+                    online_reference=('Cz',) if layout == '26' and dataset in HYDROCEL_MAPPING else (),
+                    ica_mode=ica_mode,
+                    ica_proxy_channels=('E22', 'E9') if layout == 'native' and dataset in HYDROCEL_MAPPING
+                    else ('Fp1', 'Fp2'),
                     notch_freqs=(LINE[dataset],), interpolate_missing=layout == '26' and dataset == 'LEMON')
 
 
@@ -206,24 +240,24 @@ def save_window(recording: Recording, output: Path, work: Path, arrays: dict, me
     return {'status': 'OK', 'file': str(destination), 'metadata_json': str(metadata_path), 'windows': count}
 
 
-def process(recording: Recording, run: Path, outputs: dict[float, Path], layout: str, mapping):
+def process(recording: Recording, run: Path, outputs: dict[float, Path], layout: str, mapping, ica_mode='real_eog'):
     dataset = recording.dataset
     shortest = min(outputs)
     with TemporaryDirectory(prefix='.work_', dir=run) as temp:
         work = Path(temp)
         raw, blocks, montage = prepare(recording, work, shortest)
-        # The published local 26-channel 2-second set parsed these events with
-        # a 2-second minimum. Match those event boundaries for comparison.
+        cleaned, details = clean_raw(raw, settings_for(dataset, shortest, layout, ica_mode),
+                                     montage=montage, source_map=mapping)
+        del raw
+        if dataset == 'PRED_CT':
+            blocks = predct_blocks(recording.source, cleaned, shortest)
         two_second_blocks = blocks
         if dataset == 'PRED_CT' and 2. in outputs and shortest < 2.:
-            two_second_blocks = predct_blocks(recording.source, raw, 2.)
-        cleaned, details = clean_raw(raw, settings_for(dataset, shortest, layout), montage=montage,
-                                     source_map=mapping)
-        del raw
+            two_second_blocks = predct_blocks(recording.source, cleaned, 2.)
         for window, output in outputs.items():
-            cfg = settings_for(dataset, window, layout)
+            cfg = settings_for(dataset, window, layout, ica_mode)
             intervals = two_second_blocks if window == 2. else blocks
-            valid_blocks = [(start, end, state) for start, end, state in intervals if end - start + 1e-9 >= window]
+            valid_blocks = [block for block in intervals if block[1] - block[0] + 1e-9 >= window]
             try:
                 arrays, metadata = window_cleaned_raw(cleaned, cfg, details, event_blocks=valid_blocks)
                 if arrays['data'].shape[1:] != (len(cfg.channels), round(window * cfg.target_sfreq)):
@@ -236,11 +270,11 @@ def process(recording: Recording, run: Path, outputs: dict[float, Path], layout:
             yield window, result
 
 
-def run_record(recording: Recording, run: Path, outputs: dict[float, Path], layout: str, mappings):
+def run_record(recording: Recording, run: Path, outputs: dict[float, Path], layout: str, mappings, ica_mode='real_eog'):
     if recording.skip:
         return [(seconds, {'status': 'SKIP'}) for seconds in outputs]
     try:
-        return list(process(recording, run, outputs, layout, mappings.get(recording.dataset)))
+        return list(process(recording, run, outputs, layout, mappings.get(recording.dataset), ica_mode))
     except Exception as exc:
         return [(seconds, {'status': 'ERROR', 'error': f'{type(exc).__name__}: {exc}'}) for seconds in outputs]
 
@@ -254,6 +288,7 @@ def main() -> int:
     parser.add_argument('--window-seconds', type=float, nargs='+', default=[2.],
                         help='One or more non-overlapping window lengths in seconds (default: 2)')
     parser.add_argument('--datasets', nargs='+', choices=tuple(LINE), default=list(LINE))
+    parser.add_argument('--ica-mode', choices=['none', 'real_eog', 'auto', 'proxy'], default='real_eog')
     parser.add_argument('--jobs', type=int, default=1, help='Number of recording workers (default: 1)')
     parser.add_argument('--smoke', action='store_true', help='Run one available recording per dataset')
     parser.add_argument('--dry-run', action='store_true', help='Show input counts without writing output')
@@ -264,7 +299,7 @@ def main() -> int:
     windows = list(dict.fromkeys(args.window_seconds))
     if any(not np.isfinite(seconds) or round(seconds * 250) < 2 for seconds in windows):
         parser.error('--window-seconds must be finite and span at least two samples at 250 Hz')
-    records = [r for r in discover(args.data_root.resolve() / 'raw_data', args.tdbrain_index.resolve())
+    records = [r for r in discover(args.data_root.resolve() / 'raw_data', args.tdbrain_index.resolve(), args.datasets)
                if r.dataset in args.datasets]
     mappings = source_mappings(args.layout)
     channel_counts = {name: len(settings_for(name, min(windows), args.layout).channels) for name in args.datasets}
@@ -283,19 +318,20 @@ def main() -> int:
     print(f'Output directory: {run}', flush=True)
     outputs = {seconds: run / f'window_{seconds:g}s' if len(windows) > 1 else run for seconds in windows}
     json_write_atomic(run / 'preprocessing_config.json', {
+        'preprocess_version': PREPROCESS_VERSION,
         'created_utc': datetime.now(timezone.utc).isoformat(), 'layout': args.layout,
         'training_channels': 26 if args.layout == '26' else channel_counts,
         'jobs': args.jobs,
         'raw_data_root': str(args.data_root.resolve() / 'raw_data'),
         'tdbrain_index': str(args.tdbrain_index.resolve()), 'smoke': args.smoke,
         'window_settings': [{'window_seconds': seconds, 'output': str(output),
-                             'datasets': {name: asdict(settings_for(name, seconds, args.layout)) for name in args.datasets}}
+                             'datasets': {name: asdict(settings_for(name, seconds, args.layout, args.ica_mode)) for name in args.datasets}}
                             for seconds, output in outputs.items()],
         'source_mappings': {name: mappings[name] for name in args.datasets if name in mappings},
         'environment': environment_info(),
     })
     results = []
-    arguments = (records, repeat(run), repeat(outputs), repeat(args.layout), repeat(mappings))
+    arguments = (records, repeat(run), repeat(outputs), repeat(args.layout), repeat(mappings), repeat(args.ica_mode))
     if args.jobs == 1:
         collect_results(records, map(run_record, *arguments), channel_counts, run, results)
     else:

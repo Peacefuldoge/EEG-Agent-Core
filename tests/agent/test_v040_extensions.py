@@ -67,7 +67,7 @@ def test_cache_hit_and_invalidation(env):
     assert first['output_npz']==second['output_npz']
     prov=json.loads(Path(first['provenance_json']).read_text())
     assert prov['source_sha256'] and prov['output_sha256']
-    opts['window_seconds']=2
+    opts['window_seconds']=1
     third=tools.invoke('preprocess_eeg',opts)
     assert third['cache_hit'] is False and third['output_npz']!=first['output_npz']
     with np.load(path,allow_pickle=False) as z:

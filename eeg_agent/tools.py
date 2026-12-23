@@ -144,13 +144,15 @@ class EEGTools:
         for item in source_bundle(source,data_root=self.data_root,extras=extras):
             if item['size_bytes'] > self.max_source_mb*1024*1024:
                 raise ValueError('Input EEG companion exceeds source size limit')
+        from eeg_universal import PREPROCESS_VERSION
+        algorithm = f'preprocess-v{PREPROCESS_VERSION}'
         if args.use_cache:
-            return self.cache.execute(source,params,'preprocess-v0.4.1',compute,
+            return self.cache.execute(source,params,algorithm,compute,
                                       data_root=self.data_root,extras=extras)
         result=compute()
         artifact=Path(result['output_npz'])
         manifest=artifact.with_suffix('.provenance.json')
-        json_write_atomic(manifest,provenance(source,params,algorithm='preprocess-v0.4.1',output=artifact,
+        json_write_atomic(manifest,provenance(source,params,algorithm=algorithm,output=artifact,
                                                    data_root=self.data_root,extras=extras))
         return {**result,'cache_hit':False,'cache_key':None,'provenance_json':str(manifest)}
 
@@ -162,15 +164,18 @@ class EEGTools:
                        bandpass_high=args.bandpass_high, notch_freqs=tuple(args.notch_freqs),
                        channels=tuple(args.target_channels) if args.target_channels is not None else None,
                        channel_count=args.target_count, interpolate_missing=args.interpolate_missing,
-                       use_ica=args.use_ica)
-        raw = load_raw(src,input_sfreq=args.input_sfreq,input_channels=args.input_channels)
+                       use_ica=args.use_ica, ica_mode=args.ica_mode,
+                       online_reference=tuple(args.online_reference or ()), min_keep_fraction=args.min_keep_fraction)
+        raw = load_raw(src,input_sfreq=args.input_sfreq,input_channels=args.input_channels,mat_unit=args.mat_unit)
         try:
+            if args.eog_channels:
+                raw.set_channel_types({ch: 'eog' for ch in args.eog_channels}, verbose='ERROR')
             if args.ignore_annotations:
                 blocks=[(0.,raw.n_times/raw.info['sfreq'],cfg.default_label)]
             else:
                 event_path=self._resolve(args.events_tsv,output_allowed=False,suffix={'.tsv'}) if args.events_tsv else None
                 blocks=load_blocks(event_path,raw,cfg.default_label)
-            arrays,meta = preprocess_raw(raw,cfg,event_blocks=blocks)
+            arrays,meta = preprocess_raw(raw,cfg,event_blocks=blocks,montage=args.montage,source_map=args.source_map)
             # Paired QC uses the original recording, never the already filtered
             # signal; the retained output windows define matching time intervals.
             from .quality_reports import paired_quality_report

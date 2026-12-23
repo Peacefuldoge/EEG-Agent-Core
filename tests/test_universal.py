@@ -69,7 +69,7 @@ def test_shared_cleaning_preserves_each_window_result():
 def test_batch_layout_preserves_recorded_native_channels():
     from preprocess_datasets import settings_for, source_mappings
 
-    for dataset, count in {'PRED_CT': 64, 'HBN': 128, 'MODMA': 128, 'LEMON': 61, 'TDBRAIN': 26}.items():
+    for dataset, count in {'PRED_CT': 64, 'HBN': 128, 'MODMA': 128, 'LEMON': 61, 'TDBRAIN': 26, 'TDBRAIN_V3_2': 26}.items():
         native = settings_for(dataset, 0.5, 'native')
         assert len(native.channels) == count and len(set(native.channels)) == count
         assert not native.interpolate_missing
@@ -82,6 +82,40 @@ def test_batch_layout_preserves_recorded_native_channels():
     assert {'AF7', 'AF8', 'AFz', 'PO9', 'PO10'}.issubset(lemon)
     assert 'VEOG' not in lemon and 'FCz' not in lemon
     assert source_mappings('native') == {}
+
+
+def test_discover_includes_tdbrain_v3_2(tmp_path):
+    from preprocess_datasets import discover
+
+    raw_root = tmp_path / 'raw_data'
+    (raw_root / 'ds003478/sub-001/eeg').mkdir(parents=True)
+    (raw_root / 'ds003478/sub-001/eeg/sub-001_task-Rest_run-01_eeg.set').write_bytes(b'')
+    (raw_root / 'ds005505/sub-001/eeg').mkdir(parents=True)
+    (raw_root / 'ds005505/sub-001/eeg/sub-001_task-RestingState_eeg.set').write_bytes(b'')
+    (raw_root / 'modma/EEG_128channels_resting_lanzhou_2015/data').mkdir(parents=True)
+    (raw_root / 'modma/EEG_128channels_resting_lanzhou_2015/data/02010001.mat').write_bytes(b'')
+    (raw_root / 'MPI_LEMON_EEG/EEG_Raw_BIDS_ID').mkdir(parents=True)
+    (raw_root / 'MPI_LEMON_EEG/EEG_Raw_BIDS_ID/sub-010001.tar.gz').write_bytes(b'')
+    rel = Path('sub-87999321/ses-1/eeg/sub-87999321_ses-1_task-restEC_eeg.bdf')
+    for folder in ('TDBRAIN_Dataset_V3_1', 'TDBRAIN_Dataset_V3_2'):
+        bdf = raw_root / folder / rel
+        bdf.parent.mkdir(parents=True)
+        bdf.write_bytes(b'')
+    index = tmp_path / 'index.csv'
+    index.write_text(
+        'TDBRAIN_ID,sessID,formal_status,task,bdf_relative_path,file_available\n'
+        f'sub-87999321,1,MDD,restEC,{rel.as_posix()},1\n',
+        encoding='utf-8',
+    )
+
+    records = discover(raw_root, index)
+    by_dataset = {r.dataset: r for r in records if r.dataset.startswith('TDBRAIN')}
+    assert set(by_dataset) == {'TDBRAIN', 'TDBRAIN_V3_2'}
+    assert by_dataset['TDBRAIN'].source == raw_root / 'TDBRAIN_Dataset_V3_1' / rel
+    assert by_dataset['TDBRAIN_V3_2'].source == raw_root / 'TDBRAIN_Dataset_V3_2' / rel
+    assert by_dataset['TDBRAIN_V3_2'].state == 'Eyes Closed'
+    assert by_dataset['TDBRAIN_V3_2'].diagnosis == 'MDD'
+    assert by_dataset['TDBRAIN_V3_2'].skip is None
 
 
 def test_missing_default_error():

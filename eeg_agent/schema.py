@@ -13,7 +13,7 @@ class InspectArgs(StrictModel):
 class PreprocessArgs(StrictModel):
     source: str
     target_sfreq: float = Field(default=250.0, gt=50, le=4096)
-    window_seconds: float = Field(default=1.0, gt=0, le=60)
+    window_seconds: float = Field(default=2.0, gt=0, le=60)
     stride_seconds: float | None = Field(default=None, gt=0, le=60)
     target_count: int | None = Field(default=None, ge=1, le=256)
     target_channels: list[str] | None = None
@@ -23,6 +23,13 @@ class PreprocessArgs(StrictModel):
     bandpass_high: float = Field(default=45.0, gt=0)
     notch_freqs: list[float] = Field(default_factory=lambda: [50.,60.])
     use_ica: bool = True
+    montage: str | None = None
+    source_map: dict[str, str] | None = None
+    eog_channels: list[str] | None = None
+    online_reference: list[str] | None = None
+    mat_unit: Literal['V', 'mV', 'uV'] = 'uV'
+    ica_mode: Literal['real_eog', 'none', 'auto', 'proxy'] = 'real_eog'
+    min_keep_fraction: float = Field(default=.5, ge=0, le=1)
     ignore_annotations: bool = False
     events_tsv: str | None = None
     interpolate_missing: bool = False

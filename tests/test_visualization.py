@@ -3,8 +3,12 @@ import json
 import sys
 from pathlib import Path
 
+import matplotlib
 import numpy as np
 import pytest
+
+# File export tests must not depend on a working desktop or Tcl/Tk runtime.
+matplotlib.use('Agg')
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from eeg_visualization import (read_npz, fc_matrix, bandpower, choose_plots,

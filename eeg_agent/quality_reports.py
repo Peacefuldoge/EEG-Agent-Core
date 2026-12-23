@@ -66,7 +66,12 @@ def paired_quality_report(raw, arrays: dict, processing_meta: dict, *, max_windo
     names_after = [str(c) for c in arrays['channel_names']]
     names_before = list(raw.ch_names)
     excluded = {x['channel'] for x in processing_meta.get('channel_info', {}).get('virtual_interpolated_channels', [])}
-    overlap = [c for c in names_after if c in names_before and c not in excluded]
+    bad = processing_meta.get('bad_channel_info', {})
+    excluded.update(bad.get('protected_reference_channels', []))
+    excluded.update(bad.get('repaired_channels', {}))
+    excluded.update(row['channel'] for row in bad.get('local_repairs', []))
+    mapping = processing_meta.get('channel_info', {}).get('source_map', {})
+    overlap = [c for c in names_after if mapping.get(c, c) in names_before and c not in excluded]
     indices = np.unique(np.linspace(0, len(out)-1, min(len(out), max_windows), dtype=int))
     base = {
         'schema_id': QC_REPORT_SCHEMA,
@@ -89,7 +94,7 @@ def paired_quality_report(raw, arrays: dict, processing_meta: dict, *, max_windo
         },
         'comparability': {
             'time_intervals': 'same retained post-QC windows',
-            'channels': 'intersection of exact named physical channels; synthetic channels excluded',
+            'channels': 'physical channels matched by name or source map; synthetic channels excluded',
             'sampling_rates': 'metrics calculated at native pre/post sampling rates',
             'amplitude_unit': 'uV',
             'limitations': [
@@ -111,7 +116,7 @@ def paired_quality_report(raw, arrays: dict, processing_meta: dict, *, max_windo
         first = int(round(start*sfreq_before)); last = first+ns
         if first < 0 or last > raw.n_times:
             continue
-        segment = raw.get_data(picks=overlap, start=first, stop=last)
+        segment = raw.get_data(picks=[mapping.get(c, c) for c in overlap], start=first, stop=last)
         if segment.shape != (len(overlap), ns):
             continue
         windows_before.append(segment * 1e6)
@@ -122,8 +127,15 @@ def paired_quality_report(raw, arrays: dict, processing_meta: dict, *, max_windo
                 'paired_windows':0, 'per_channel':[], 'summary':{}}
     options = {'flat_uv':float(flat_uv), 'high_amplitude_uv':float(high_amplitude_uv),
                'line_ratio_limit':float(line_ratio_limit)}
-    before_qc, before = _finite_stats(np.stack(windows_before),sfreq_before,options)
-    after_qc, after = _finite_stats(np.stack(windows_after),sfreq_after,options)
+    dc = {}
+    def centered(windows, key):
+        data = np.stack(windows)
+        means = np.nanmean(np.where(np.isfinite(data), data, np.nan), axis=-1, keepdims=True)
+        valid = means[np.isfinite(means)]
+        dc[key] = float(np.median(np.abs(valid))) if valid.size else None
+        return data - means
+    before_qc, before = _finite_stats(centered(windows_before, 'before'),sfreq_before,options)
+    after_qc, after = _finite_stats(centered(windows_after, 'after'),sfreq_after,options)
     names_metrics = tuple(before[0])
     rows=[]
     for name, old, new in zip(overlap,before,after):
@@ -139,7 +151,7 @@ def paired_quality_report(raw, arrays: dict, processing_meta: dict, *, max_windo
                       'after_mean':float(np.mean([b for _,b in valid_pairs])) if valid_pairs else None,
                       'mean_delta':float(np.mean([b-a for a,b in valid_pairs])) if valid_pairs else None}
     return {**base,'status':'compared','paired_windows':len(windows_before),
-            'paired_window_times_sec':timings, 'qc_options':options,
+            'median_abs_dc_uv':dc, 'paired_window_times_sec':timings, 'qc_options':options,
             'before_status':before_qc['status'],'after_status':after_qc['status'],
             'before_missing_fraction':before_qc['missing_fraction'],
             'after_missing_fraction':after_qc['missing_fraction'],
