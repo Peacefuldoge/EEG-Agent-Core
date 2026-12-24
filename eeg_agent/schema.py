@@ -105,6 +105,21 @@ class VisualizeArgs(StrictModel):
     plots: str = Field(default='default', description='default, all, or comma-separated existing plot names')
     max_windows: int = Field(default=32, ge=1, le=128)
 
+class RagRetrieveArgs(StrictModel):
+    query: str = Field(min_length=1, max_length=2000, description='Literature, protocol, or guideline search query')
+    top_k: int = Field(default=5, ge=1, le=20)
+    mode: Literal['hybrid', 'dense', 'sparse'] = 'hybrid'
+    year_from: int | None = None
+    year_to: int | None = None
+    source: str | None = None
+    rerank: bool | None = None
+
+    @model_validator(mode='after')
+    def valid_year_range(self):
+        if self.year_from is not None and self.year_to is not None and self.year_from > self.year_to:
+            raise ValueError('year_from must be less than or equal to year_to')
+        return self
+
 BUILTIN_TOOL_NAMES = frozenset({'inspect_eeg','preprocess_eeg','analyze_spectrum',
     'analyze_connectivity','visualize_eeg','extract_features','assess_eeg_quality',
     'propose_preprocessing','validate_eeg','batch_preprocess',

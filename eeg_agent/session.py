@@ -31,7 +31,9 @@ class EEGSession:
                  model: str='qwen3-8b', base_url: str='http://127.0.0.1:8000/v1',
                  strategy: str='react', max_steps: int=12, max_replans: int=1,
                  checkpoint: bool=True, llm=None, session_id: str | None=None,
-                 approval_tools=None):
+                 approval_tools=None, rag_base_url: str | None=None,
+                 rag_api_key: str | None=None, rag_timeout: float=30.0,
+                 rag_client=None):
         from .tools import EEGTools
         if strategy not in STRATEGIES:
             raise ValueError('Invalid strategy: '+strategy)
@@ -58,6 +60,22 @@ class EEGSession:
             except (ValueError,FileNotFoundError): pass
         self._model=None
         self._injected_llm=llm
+        resolved_rag_url=(rag_base_url or os.getenv('EEG_RAG_BASE_URL') or os.getenv('RAG_BASE_URL') or '').strip()
+        resolved_rag_key=(
+            rag_api_key
+            if rag_api_key is not None
+            else (os.getenv('EEG_RAG_API_KEY') or os.getenv('RAG_API_KEY') or '')
+        )
+        self.rag_client=None
+        if rag_client is not None or resolved_rag_url:
+            from .rag import register_rag_tool
+            self.rag_client=register_rag_tool(
+                self.tools,
+                base_url=resolved_rag_url,
+                api_key=resolved_rag_key,
+                timeout=rag_timeout,
+                client=rag_client,
+            )
 
     @property
     def llm(self):
@@ -74,6 +92,14 @@ class EEGSession:
     def data_root(self):return self.tools.data_root
     @property
     def output_root(self):return self.tools.output_root
+    @property
+    def rag_enabled(self) -> bool:
+        return self.rag_client is not None and 'lookup_eeg_evidence' in self.tools.registry
+
+    def query_rag(self, query: str, **kwargs) -> dict:
+        if not self.rag_enabled:
+            raise RuntimeError('RAG knowledge base is not enabled; set EEG_RAG_BASE_URL or pass rag_base_url.')
+        return self.tools.invoke('lookup_eeg_evidence', {'query': query, **kwargs})
 
     def set_strategy(self,strategy):
         if strategy not in STRATEGIES:raise ValueError('Choose from '+', '.join(STRATEGIES))

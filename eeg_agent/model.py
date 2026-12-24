@@ -14,6 +14,7 @@ SYSTEM = ('You are an EEG research workflow orchestrator. Do not diagnose diseas
           'When given an input path use the reference $input. '
           'After preprocessing, use $latest_npz or $E#.output_npz; extract_features works only on EEG-window NPZ and returns feature NPZ (not EEG). '
           'If data is already a preprocessed 3D NPZ, skip preprocessing. '
+          'When lookup_eeg_evidence is available, you may retrieve EEG guidelines or literature excerpts and cite them as [S1], [S2] in explanations. '
           'Ask for human review when interpolation or ICA assumptions are unclear.')
 
 def extract_json(text: str) -> dict:

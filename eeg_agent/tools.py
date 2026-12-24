@@ -7,7 +7,6 @@ import csv
 import json
 import re
 import uuid
-import re
 from .science import review_preprocessing
 from .reproducibility import ArtifactCache, sha256_file, provenance, json_write_atomic, environment_info, source_bundle
 from typing import Callable
@@ -42,7 +41,7 @@ class EEGTools:
             'inspect_eeg': ToolSpec('inspect_eeg','Inspect EEG format, channels, sampling rate, duration and annotations.',InspectArgs,self.inspect_eeg),
             'preprocess_eeg': ToolSpec('preprocess_eeg','Preprocess continuous EEG, export windows and FC to new NPZ; never overwrite source.',PreprocessArgs,self.preprocess_eeg),
             'analyze_spectrum': ToolSpec('analyze_spectrum','Compute Welch PSD and aggregated EEG bandpower of processed NPZ.',SpectrumArgs,self.analyze_spectrum),
-            'analyze_connectivity': ToolSpec('analyze_connectivity','Summarize Pearson channel connectivity of processed NPZ.',ConnectivityArgs,self.analyze_connectivity),
+            'analyze_connectivity': ToolSpec('analyze_connectivity','Compute and summarize channel functional connectivity (pearson, coh, imcoh, plv, pli, wpli) of processed NPZ.',ConnectivityArgs,self.analyze_connectivity),
             'extract_features': ToolSpec('extract_features',
                 'Extract handcrafted per-window/channel EEG features: Gaussian differential entropy (raw and per band), Welch absolute/relative/log bandpower, Hjorth parameters, spectral entropy, RMS, line length and more; export CSV/NPZ.',
                 FeatureArgs,self.extract_features),
