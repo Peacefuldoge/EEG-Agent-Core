@@ -1,7 +1,14 @@
 """Regression coverage for batch preprocessing and shared signal processing."""
+from pathlib import Path
+import sys
+
 import mne
 import numpy as np
 import pytest
+
+_DATASETS_DIR = str(Path(__file__).resolve().parents[1] / 'scripts' / 'datasets')
+if _DATASETS_DIR not in sys.path:
+    sys.path.insert(0, _DATASETS_DIR)
 
 from eeg_universal import Settings, bad_channel_repair, clean_raw, preprocess_raw, load_blocks
 from preprocess_datasets import settings_for, source_mappings, modma_labels

@@ -12,12 +12,15 @@ EEG-Agent Core 是一个可独立使用的脑电科研处理库，提供原始 E
 
 | 文档 | 内容 |
 | --- | --- |
-| 本文 | 安装、架构、预处理、工具 API、Agent 接入 |
+| 本文 | 安装、架构、预处理、工具 API、RAG 与 Agent 接入 |
 | [中文可视化指南](docs/visualization.zh-CN.md) | `eeg_visualization.py`、17 种图、参数、报告与结果解读 |
-| [手工特征说明](README_FEATURES.md) | 特征定义、单位和频段设置，英文 |
-| [运行时接口](README_RUNTIME.md) | 流式事件、审批和恢复，英文 |
-| [0.4.0 扩展](README_V040.md) | 批处理、连接分析、缓存和执行策略，英文 |
-| [质控与元数据](README_QC_METADATA.md) | 处理前后配对比较及输出元数据，英文 |
+| [手工特征说明](docs/README_FEATURES.md) | 特征定义、单位和频段设置，英文 |
+| [运行时接口](docs/README_RUNTIME.md) | 流式事件、审批和恢复，英文 |
+| [0.4.0 扩展](docs/README_V040.md) | 批处理、连接分析、缓存和执行策略，英文 |
+| [质控与元数据](docs/README_QC_METADATA.md) | 处理前后配对比较及输出元数据，英文 |
+| [信号质量对比](docs/compare_signal_quality.md) | 数据集级跨版本信号质量对比脚本说明 |
+| [特征变更日志](docs/CHANGELOG_FEATURES.md) | 手工特征提取变更记录 |
+| [迁移说明](docs/MIGRATION.md) | 从 v0.2 单体仓库拆分为 Core + UI |
 
 ## 安装
 
@@ -68,36 +71,43 @@ flowchart TD
 
 ```text
 EEG-Agent-Core/
-├── eeg_agent/
-│   ├── __init__.py          # 公共 API，按需加载可选组件
-│   ├── tools.py            # 科学工具注册、路径检查、调用分发
-│   ├── schema.py           # Pydantic 参数与计划结构
-│   ├── session.py          # 会话、流式事件、审批和恢复
-│   ├── adapter.py          # 构建可选 LangGraph Agent
-│   ├── strategies.py       # Plan-and-Execute、ReAct、ReWOO
-│   ├── model.py            # 模型客户端适配
-│   ├── execution.py        # 计划解析与步骤执行
-│   ├── workflow_support.py # 依赖调度与允许并行的步骤
-│   ├── features.py         # 手工特征提取
-│   ├── connectivity.py     # 六种功能连接估计
-│   ├── qc.py               # EEG 质量检查
-│   ├── science.py          # 科学参数约束与提示
-│   ├── quality_reports.py  # 配对质控与标准化元数据
-│   ├── batch.py            # 可恢复的文件级批处理
-│   ├── persistence.py      # SQLite 会话与运行记录
-│   ├── reproducibility.py  # 内容缓存、哈希与来源记录
-│   └── resources/          # 通道布局与元数据 schema
-├── eeg_universal.py        # 通用预处理算法和命令行
-├── eeg_visualization.py    # NPZ 可视化和比较报告
-├── channel_layout.py       # 通道布局及专用脚本配置辅助
-├── *_FINAL.py              # HBN、MODMA、PRED+CT、TDBRAIN 专用脚本
-├── FC_graph.py             # 连接圆图兼容入口
-├── FC_Matrix.py            # 连接热图兼容入口
-├── configs/                # 源码使用的通道配置
-├── examples/               # 合成数据与调用示例
-├── scripts/                # 健康检查和策略比较
-├── tests/                  # 通用处理、可视化和 Agent 测试
-└── legacy/                 # 历史脚本与研究 notebook
+├── eeg_agent/                   # 核心 Python 包
+│   ├── __init__.py              # 公共 API，按需加载可选组件
+│   ├── tools.py                 # 科学工具注册、路径检查、调用分发
+│   ├── schema.py                # Pydantic 参数与计划结构（含 RagRetrieveArgs）
+│   ├── rag.py                   # 零额外依赖 RAGClient 与 lookup_eeg_evidence 工具
+│   ├── session.py               # 会话、流式事件、审批、恢复与 RAG 接入
+│   ├── adapter.py               # 构建可选 LangGraph Agent
+│   ├── strategies.py            # Plan-and-Execute、ReAct、ReWOO
+│   ├── model.py                 # 模型客户端适配
+│   ├── execution.py             # 计划解析与步骤执行
+│   ├── workflow_support.py      # 依赖调度与允许并行的步骤
+│   ├── features.py              # 手工特征提取
+│   ├── connectivity.py          # 六种功能连接估计
+│   ├── qc.py                    # EEG 质量检查
+│   ├── science.py               # 科学参数约束与提示
+│   ├── quality_reports.py       # 配对质控与标准化元数据
+│   ├── batch.py                 # 可恢复的文件级批处理
+│   ├── persistence.py           # SQLite 会话与运行记录
+│   ├── reproducibility.py       # 内容缓存、哈希与来源记录
+│   └── resources/               # 通道布局与元数据 schema
+├── eeg_universal.py             # 通用预处理算法和命令行（根模块）
+├── eeg_visualization.py         # NPZ 可视化和比较报告（根模块）
+├── channel_layout.py            # 通道布局辅助（根模块）
+├── configs/                     # 源码使用的通道配置
+├── data/
+│   └── TDBRAIN_MDD_HC.csv       # TDBRAIN 标签表
+├── docs/                        # 版本说明、指南与迁移文档
+├── examples/                    # 合成数据与调用示例
+├── notebooks/                   # 一致性分析与可视化图库 Notebook
+├── scripts/
+│   ├── compare_strategies.py    # 策略基准比较
+│   ├── healthcheck.py           # 环境健康检查
+│   ├── smoke_tool_call.py       # 工具调用冒烟脚本
+│   ├── compat/                  # FC_graph.py / FC_Matrix.py 兼容入口
+│   └── datasets/                # 批处理与 HBN/MODMA/PRED+CT/TDBRAIN 专用脚本
+├── legacy/                      # 历史脚本与研究 notebook 归档
+└── tests/                       # 通用处理、可视化和 Agent 测试
 ```
 
 ## 两条预处理路径
@@ -131,7 +141,7 @@ python eeg_universal.py --input-file data/sub01.edf --events-tsv data/sub01_even
 
 ### 数据集专用脚本
 
-`HBN_FINAL.py`、`MODMA_FINAL.py`、`PREDCT_FINAL.py` 和 `TDBRAIN_FINAL.py` 保留了各数据集的通道、文件结构和事件适配逻辑。它们留在源码仓库中，不作为安装包的通用预处理依赖。
+`scripts/datasets/` 目录保留了批量预处理 (`preprocess_datasets.py`)、跨版本信号质量对比 (`compare_signal_quality.py`) 以及 `HBN_FINAL.py`、`MODMA_FINAL.py`、`PREDCT_FINAL.py`、`TDBRAIN_FINAL.py` 各数据集的通道、文件结构和事件适配逻辑（`TDBRAIN_FINAL.py` 默认读取 `data/TDBRAIN_MDD_HC.csv`）。它们留在源码仓库中，不作为安装包的通用预处理依赖。
 
 以 `PREDCT_FINAL.py` 为例，它读取 OpenNeuro `ds003478` 的 `.set/.fdt` 及事件 sidecar，重建睁眼 EO 和闭眼 EC 状态块，分别输出 NPZ 和批处理汇总 CSV。当前默认 250 Hz、2 秒窗口和 64 通道，可通过 `EEG_DATASET_ROOT`、`EEG_OUTPUT_DIR`、`EEG_TARGET_SFREQ`、`EEG_WINDOW_SECONDS` 等环境配置调整。部分历史注释仍写 1 秒，应以配置代码和输出元数据为准；运行前也应核对 `OVERWRITE` 等脚本配置。
 
@@ -198,6 +208,7 @@ print(result["output_metadata_json"])
 | `visualize_eeg` | 生成图片、JSON 摘要和 HTML 索引 |
 | `compare_eeg_quality` | 读取处理前后配对质控结果 |
 | `inspect_output_metadata` | 读取并验证标准输出元数据 |
+| `lookup_eeg_evidence` | 可选：检索 `EEG-Agent-RAG` 文献与规范证据（需配置 `EEG_RAG_BASE_URL`） |
 
 `analyze_connectivity` 默认使用 SciPy 后端，MNE 后端需安装 `[connectivity]`。绘图模块的 FC 图展示 Pearson 连接，不是六种连接分析结果的通用绘图器。
 
@@ -282,4 +293,4 @@ python -m pytest -q tests
 | 批处理部分记录失败 | 查看运行 manifest；可视化查看 `failed_files.json` |
 | Agent 连接失败 | 核对独立模型服务、模型名、地址与鉴权设置 |
 
-推荐阅读顺序：`eeg_universal.py` → `eeg_agent/tools.py` → `eeg_visualization.py` → `eeg_agent/session.py` → `eeg_agent/strategies.py`。若研究特定数据集，先阅读相应的 `*_FINAL.py`。
+推荐阅读顺序：`eeg_universal.py` → `eeg_agent/tools.py` → `eeg_visualization.py` → `eeg_agent/session.py` → `eeg_agent/strategies.py` → `eeg_agent/rag.py`。若研究特定数据集，先阅读 `scripts/datasets/` 下相应的 `*_FINAL.py`。

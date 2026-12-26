@@ -67,6 +67,10 @@ def test_shared_cleaning_preserves_each_window_result():
 
 
 def test_batch_layout_preserves_recorded_native_channels():
+    import sys
+    datasets_dir = str(Path(__file__).resolve().parents[1] / 'scripts' / 'datasets')
+    if datasets_dir not in sys.path:
+        sys.path.insert(0, datasets_dir)
     from preprocess_datasets import settings_for, source_mappings
 
     for dataset, count in {'PRED_CT': 64, 'HBN': 128, 'MODMA': 128, 'LEMON': 61, 'TDBRAIN': 26, 'TDBRAIN_V3_2': 26}.items():
@@ -85,6 +89,10 @@ def test_batch_layout_preserves_recorded_native_channels():
 
 
 def test_discover_includes_tdbrain_v3_2(tmp_path):
+    import sys
+    datasets_dir = str(Path(__file__).resolve().parents[1] / 'scripts' / 'datasets')
+    if datasets_dir not in sys.path:
+        sys.path.insert(0, datasets_dir)
     from preprocess_datasets import discover
 
     raw_root = tmp_path / 'raw_data'
@@ -221,7 +229,7 @@ def test_invalid_settings_and_unsupported_expansion():
 def test_harmonized_old_adapters(monkeypatch):
     # Configuration resolved dynamically at module import; no actual dataset reading.
     from importlib.util import spec_from_file_location, module_from_spec
-    base=Path(__file__).resolve().parents[1]
+    base=Path(__file__).resolve().parents[1] / 'scripts' / 'datasets'
     monkeypatch.setenv('EEG_TARGET_CHANNELS','26')
     monkeypatch.setenv('EEG_WINDOW_SECONDS','1.25')
     for filename, expected in [('PREDCT_FINAL.py','COMMON_64'),('HBN_FINAL.py','COMMON_64'),
@@ -249,7 +257,7 @@ def test_original_modma_window_samples(monkeypatch):
     monkeypatch.setenv('EEG_WINDOW_SECONDS','0.733')
     for filename in ['MODMA_FINAL.py','TDBRAIN_FINAL.py']:
         spec=importlib.util.spec_from_file_location('_dynamic_'+filename.replace('.','_'),
-                                                     Path(__file__).resolve().parents[1] / filename)
+                                                     Path(__file__).resolve().parents[1] / 'scripts' / 'datasets' / filename)
         module=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         raw=make_raw(channels=8)
@@ -267,7 +275,7 @@ def test_original_modma_window_samples(monkeypatch):
 
 def test_hydrocel_129_channel_selection(monkeypatch):
     import importlib.util
-    base=Path(__file__).resolve().parents[1]
+    base=Path(__file__).resolve().parents[1] / 'scripts' / 'datasets'
     for request in ('80','129','native'):
         monkeypatch.setenv('EEG_TARGET_CHANNELS',request)
         spec=importlib.util.spec_from_file_location('test_hbn_'+request,base/'HBN_FINAL.py')

@@ -91,7 +91,7 @@ OUTPUT_DIR = env_path("EEG_OUTPUT_DIR", OUTPUT_DIR)
 DATASET_NAME = "TDBRAIN"
 
 # Fixed label table used for all runs.
-LABEL_TABLE_PATH = env_path("EEG_LABEL_TABLE", Path(__file__).with_name("TDBRAIN_MDD_HC.csv"))
+LABEL_TABLE_PATH = env_path("EEG_LABEL_TABLE", Path(__file__).resolve().parents[2] / "data" / "TDBRAIN_MDD_HC.csv")
 
 # Preprocessing -- intentionally matched to the supplied PRED+CT script.
 TARGET_SFREQ = positive_float_env("EEG_TARGET_SFREQ", 250.0)

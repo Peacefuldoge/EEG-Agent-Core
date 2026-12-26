@@ -57,6 +57,10 @@ def index_tree(folder, layout, version, inventory, errors):
             # load_signal and paired_metrics still check actual shape and channel names.
             if (version == 'old' and layout == 'native' and source_layout == 'mixed'
                     and dataset in ('LEMON', 'PRED_CT', TD31)):
+                import sys
+                _this_dir = str(Path(__file__).resolve().parent)
+                if _this_dir not in sys.path:
+                    sys.path.insert(0, _this_dir)
                 from preprocess_datasets import NATIVE_CHANNELS
                 names = meta['channel_info']['channel_names']
                 if sorted(names) != sorted(NATIVE_CHANNELS[dataset]):

@@ -1,9 +1,15 @@
 """Synthetic coverage of the signal quality report."""
 import json
+from pathlib import Path
+import sys
 
 import numpy as np
 import pandas as pd
 import pytest
+
+_DATASETS_DIR = str(Path(__file__).resolve().parents[1] / 'scripts' / 'datasets')
+if _DATASETS_DIR not in sys.path:
+    sys.path.insert(0, _DATASETS_DIR)
 
 import compare_signal_quality as quality
 

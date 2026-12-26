@@ -11,12 +11,19 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
 import tarfile
 from tempfile import TemporaryDirectory, mkdtemp
 
 import mne
 import numpy as np
 import pandas as pd
+
+_THIS_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _THIS_DIR.parents[1]
+for _p in (str(_REPO_ROOT), str(_THIS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import HBN_FINAL as hbn
 import MODMA_FINAL as modma
@@ -28,7 +35,7 @@ from eeg_universal import PREPROCESS_VERSION, Settings, clean_raw, load_raw, win
 
 
 ROOT = Path('D:/ZZZ/Dataset')
-INDEX = Path(__file__).resolve().parent.parent / 'EEG_Preprocess_old/TDBRAIN_MDD_HC_EC_MDD_EO_index.csv'
+INDEX = _REPO_ROOT.parent / 'EEG_Preprocess_old/TDBRAIN_MDD_HC_EC_MDD_EO_index.csv'
 MONTAGE = 'colin27_1020'
 EC, EO = 'Eyes Closed', 'Eyes Open'
 LINE = {'PRED_CT': 60, 'HBN': 60, 'MODMA': 50, 'TDBRAIN': 50, 'TDBRAIN_V3_2': 50, 'LEMON': 50}
